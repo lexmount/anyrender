@@ -285,12 +285,12 @@ dependencies = [
  "bytemuck",
  "color",
  "debug_timer",
- "glifo",
+ "glifo 0.6.0 (git+https://github.com/lexmount/vello?rev=3a4f7661c0b009704234cc1399c465f9b52f2da5)",
  "kurbo",
  "peniko",
  "pixels_window_renderer",
  "softbuffer_window_renderer",
- "vello_common",
+ "vello_common 0.5.0 (git+https://github.com/lexmount/vello?rev=3a4f7661c0b009704234cc1399c465f9b52f2da5)",
  "vello_cpu",
 ]
 
@@ -301,13 +301,13 @@ dependencies = [
  "anyrender",
  "debug_timer",
  "futures-channel",
- "glifo",
+ "glifo 0.6.0 (registry+https://github.com/rust-lang/crates.io-index)",
  "kurbo",
  "peniko",
  "pollster 1.0.3",
  "raw-window-handle",
  "rustc-hash 2.1.4",
- "vello_common",
+ "vello_common 0.5.0 (registry+https://github.com/rust-lang/crates.io-index)",
  "vello_gpu",
  "wasm-bindgen",
  "wasm-bindgen-futures",
@@ -1474,10 +1474,25 @@ dependencies = [
  "hashbrown 0.17.2",
  "log",
  "peniko",
+ "skrifa 0.50.0",
+ "smallvec",
+ "vello_common 0.5.0 (registry+https://github.com/rust-lang/crates.io-index)",
+]
+
+[[package]]
+name = "glifo"
+version = "0.6.0"
+source = "git+https://github.com/lexmount/vello?rev=3a4f7661c0b009704234cc1399c465f9b52f2da5#3a4f7661c0b009704234cc1399c465f9b52f2da5"
+dependencies = [
+ "bytemuck",
+ "foldhash 0.2.0",
+ "hashbrown 0.17.2",
+ "log",
+ "peniko",
  "png",
  "skrifa 0.50.0",
  "smallvec",
- "vello_common",
+ "vello_common 0.5.0 (git+https://github.com/lexmount/vello?rev=3a4f7661c0b009704234cc1399c465f9b52f2da5)",
 ]
 
 [[package]]
@@ -4266,21 +4281,37 @@ dependencies = [
 ]
 
 [[package]]
+name = "vello_common"
+version = "0.5.0"
+source = "git+https://github.com/lexmount/vello?rev=3a4f7661c0b009704234cc1399c465f9b52f2da5#3a4f7661c0b009704234cc1399c465f9b52f2da5"
+dependencies = [
+ "bytemuck",
+ "etagere",
+ "fearless_simd",
+ "fearless_simd_macros",
+ "guillotiere",
+ "log",
+ "peniko",
+ "png",
+ "smallvec",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "vello_cpu"
 version = "0.5.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4ae9fbd409e3130cedb84ba0ffbd473e41d2031698520faa053bcafd2bfe4fe5"
+source = "git+https://github.com/lexmount/vello?rev=3a4f7661c0b009704234cc1399c465f9b52f2da5#3a4f7661c0b009704234cc1399c465f9b52f2da5"
 dependencies = [
  "bytemuck",
  "crossbeam-channel",
  "fearless_simd",
  "fearless_simd_macros",
- "glifo",
+ "glifo 0.6.0 (git+https://github.com/lexmount/vello?rev=3a4f7661c0b009704234cc1399c465f9b52f2da5)",
  "hashbrown 0.17.2",
  "ordered-channel",
  "rayon",
  "thread_local",
- "vello_common",
+ "vello_common 0.5.0 (git+https://github.com/lexmount/vello?rev=3a4f7661c0b009704234cc1399c465f9b52f2da5)",
 ]
 
 [[package]]
@@ -4304,12 +4335,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4e374f6044abd027edf2fffbccb74bb7de396ad94d748f0430a8e2b2639b1670"
 dependencies = [
  "bytemuck",
- "glifo",
+ "glifo 0.6.0 (registry+https://github.com/rust-lang/crates.io-index)",
  "hashbrown 0.17.2",
  "js-sys",
  "log",
  "thiserror 2.0.21",
- "vello_common",
+ "vello_common 0.5.0 (registry+https://github.com/rust-lang/crates.io-index)",
  "vello_gpu_shaders",
  "wasm-bindgen",
  "web-sys",

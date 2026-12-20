@@ -49,6 +49,10 @@ use self::{
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Filter<I> {
+    /// Number of enclosing compositing layers to cross when sampling a backdrop.
+    /// The default reads only the immediately enclosing layer.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub backdrop_ancestors: usize,
     /// All filter primitives in the graph, stored in insertion order.
     primitives: SmallVec<[FilterGraphNode<I>; 1]>,
     /// The final output filter ID whose result is the output of this graph.
@@ -68,6 +72,7 @@ impl<I> Filter<I> {
         Self {
             primitives: SmallVec::new(),
             output: FilterId(0),
+            backdrop_ancestors: 0,
             expansion_rect: Rect::ZERO,
             region,
         }
@@ -269,6 +274,7 @@ impl<I> Filter<I> {
                     })
                 })
                 .collect::<Result<_, E>>()?,
+            backdrop_ancestors: self.backdrop_ancestors,
             output: self.output,
             expansion_rect: self.expansion_rect,
             region: self.region,
