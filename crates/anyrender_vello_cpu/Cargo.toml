@@ -25,7 +25,7 @@ color = { version = "0.3", features = ["bytemuck"] }
 debug_timer = { workspace = true }
 kurbo = { workspace = true }
 peniko = { workspace = true }
-glifo = { git = "https://github.com/lexmount/vello", rev = "3a4f7661c0b009704234cc1399c465f9b52f2da5", features = ["png"] }
+glifo = { git = "https://github.com/lexmount/vello", rev = "fe9b71278019ac02706839222c6150ccfe3930c0", features = ["png"] }
 
 # WindowRenderer backends
 softbuffer_window_renderer = { workspace = true, optional = true }
@@ -33,7 +33,7 @@ pixels_window_renderer = { workspace = true, optional = true }
 
 # External vello_cpu
 vello_cpu = { workspace = true }
-vello_common = { git = "https://github.com/lexmount/vello", rev = "3a4f7661c0b009704234cc1399c465f9b52f2da5" }
+vello_common = { git = "https://github.com/lexmount/vello", rev = "fe9b71278019ac02706839222c6150ccfe3930c0" }
 
 [package.metadata.docs.rs]
 features = ["pixels_window_renderer", "softbuffer_window_renderer"]

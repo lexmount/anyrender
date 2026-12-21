@@ -61,7 +61,7 @@ kurbo = "0.13.1"
 color = "0.3"
 glifo = { version = "0.6" }
 vello = { version = "0.12.1", features = ["wgpu"] }
-vello_cpu = { git = "https://github.com/lexmount/vello", rev = "3a4f7661c0b009704234cc1399c465f9b52f2da5", default-features = false, features = [
+vello_cpu = { git = "https://github.com/lexmount/vello", rev = "fe9b71278019ac02706839222c6150ccfe3930c0", default-features = false, features = [
   "std",
   "text",
   "u8_pipeline",
