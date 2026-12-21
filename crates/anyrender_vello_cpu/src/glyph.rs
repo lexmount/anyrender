@@ -1,6 +1,6 @@
 //! Prepared glyph measurement for CPU painting and its bounded fallbacks.
 
-use anyrender::{Glyph, NormalizedCoord};
+use anyrender::{Glyph, GlyphPixelSnap, NormalizedCoord};
 use glifo::{FontEmbolden, GlyphPrepCache, GlyphRunBuilder};
 use kurbo::{Affine, Diagonal2, Stroke, Vec2};
 use peniko::FontData;
@@ -28,7 +28,7 @@ impl GlyphMeasurer {
         &mut self,
         font: &FontData,
         font_size: f32,
-        hint: bool,
+        pixel_snap: GlyphPixelSnap,
         normalized_coords: &[NormalizedCoord],
         embolden: Vec2,
         stroke: Option<&Stroke>,
@@ -37,15 +37,10 @@ impl GlyphMeasurer {
         glyphs: impl Iterator<Item = Glyph> + Clone,
     ) -> Vec<GlyphInkBounds> {
         self.cache.maintain();
-        let pixel_snap = if hint {
-            anyrender::GlyphPixelSnap::Hinted
-        } else {
-            anyrender::GlyphPixelSnap::None
-        };
         let snap = crate::scene::GlyphOriginSnap::new(transform, font_size, embolden, pixel_snap);
         GlyphRunBuilder::new(font.clone(), transform, Default::default(), ())
             .font_size(font_size)
-            .hint(hint)
+            .hint(pixel_snap.hints())
             .normalized_coords(normalized_coords)
             .font_embolden(FontEmbolden::new(Diagonal2::new(embolden.x, embolden.y)))
             .glyph_transform(glyph_transform.unwrap_or_default())
