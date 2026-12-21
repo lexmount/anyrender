@@ -71,3 +71,45 @@ fn pixel(buffer: &[u8], x: u32, y: u32) -> [u8; 4] {
     let offset = ((y * WIDTH + x) * 4) as usize;
     buffer[offset..offset + 4].try_into().unwrap()
 }
+
+#[test]
+fn recorded_rect_clip_keeps_the_same_backdrop_as_direct_paint() {
+    fn draw(scene: &mut impl PaintScene) {
+        let surface = Rect::new(0., 0., 16., 16.);
+        let clip = Rect::new(2., 2., 14., 14.);
+        scene.fill(
+            Fill::NonZero,
+            Affine::IDENTITY,
+            Color::from_rgb8(255, 0, 0),
+            None,
+            &surface,
+            anyrender::AntiAliasing::Enabled,
+        );
+        scene.push_clip_layer(Fill::NonZero, Affine::IDENTITY, &clip);
+        scene.push_layer(
+            Fill::NonZero,
+            Mix::Normal,
+            1.0,
+            Affine::IDENTITY,
+            &surface,
+            None,
+            Some(Arc::new(Filter::single(FilterEffect::invert(1.), surface))),
+        );
+        scene.pop_layer();
+        scene.pop_layer();
+    }
+
+    let mut direct = Vec::new();
+    VelloCpuImageRenderer::new(16, 16).render_to_vec(draw, &mut direct);
+    let mut recording = anyrender::Scene::new();
+    draw(&mut recording);
+    let mut replayed = Vec::new();
+    VelloCpuImageRenderer::new(16, 16).render_to_vec(
+        |scene| recording.replay(scene, Affine::IDENTITY),
+        &mut replayed,
+    );
+    assert_eq!(&direct[..4], &[255, 0, 0, 255]);
+    let center = (8 * 16 + 8) * 4;
+    assert_eq!(&direct[center..center + 4], &[0, 255, 255, 255]);
+    assert_eq!(direct, replayed);
+}
