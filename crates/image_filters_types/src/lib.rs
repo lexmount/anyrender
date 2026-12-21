@@ -12,19 +12,6 @@
 //!
 //! See: <https://www.w3.org/TR/filter-effects-1/>
 
-// ## Vello Implementation Status
-//
-// ### Implemented
-//
-// **Filter Functions:**
-// - `Blur` - Gaussian blur effect
-//
-// **Filter Primitives (Single Use Only):**
-// - `Flood` - Solid color fill
-// - `GaussianBlur` - Gaussian blur filter
-// - `DropShadow` - Drop shadow effect (compound primitive)
-// - `Offset` - Translation/shift (single primitive)
-
 use kurbo::{Affine, Rect, Vec2};
 use peniko::color::{AlphaColor, Srgb};
 use smallvec::SmallVec;
@@ -103,8 +90,9 @@ impl<I> Filter<I> {
         primitives: impl IntoIterator<Item = FilterEffect<I>>,
         bounds: Rect,
     ) -> Self {
-        let primitives: SmallVec<[FilterEffect<I>; 1]> = primitives.into_iter().collect();
-        let mut graph = Self::new(Self::region_for_bounds(bounds, primitives.iter()));
+        let mut graph = Self::new(bounds);
+        let primitives = primitives.into_iter();
+        graph.primitives.reserve(primitives.size_hint().0);
         let mut last_id = None;
         for primitive in primitives {
             let inputs = FilterInputs {
@@ -112,6 +100,13 @@ impl<I> Filter<I> {
                 secondary: None,
             };
             last_id = Some(graph.add_with_color_space(primitive, inputs, FilterColorSpace::Srgb));
+        }
+        // CSS stages share the full region. Derive it from the stored nodes so
+        // a chain does not need a second buffer of effects.
+        graph.region = Self::region_for_bounds(bounds, graph.primitives.iter().map(|n| &n.effect));
+        for node in &mut graph.primitives {
+            node.region = graph.region;
+            node.subregion = graph.region;
         }
         graph
     }
