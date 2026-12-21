@@ -12,19 +12,6 @@
 //!
 //! See: <https://www.w3.org/TR/filter-effects-1/>
 
-// ## Vello Implementation Status
-//
-// ### Implemented
-//
-// **Filter Functions:**
-// - `Blur` - Gaussian blur effect
-//
-// **Filter Primitives (Single Use Only):**
-// - `Flood` - Solid color fill
-// - `GaussianBlur` - Gaussian blur filter
-// - `DropShadow` - Drop shadow effect (compound primitive)
-// - `Offset` - Translation/shift (single primitive)
-
 use kurbo::{Affine, Rect, Vec2};
 use peniko::color::{AlphaColor, Srgb};
 use smallvec::SmallVec;
@@ -49,6 +36,10 @@ use self::{
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Filter<I> {
+    /// Number of enclosing compositing layers to cross when sampling a backdrop.
+    /// The default reads only the immediately enclosing layer.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub backdrop_ancestors: usize,
     /// All filter primitives in the graph, stored in insertion order.
     primitives: SmallVec<[FilterGraphNode<I>; 1]>,
     /// The final output filter ID whose result is the output of this graph.
@@ -68,6 +59,7 @@ impl<I> Filter<I> {
         Self {
             primitives: SmallVec::new(),
             output: FilterId(0),
+            backdrop_ancestors: 0,
             expansion_rect: Rect::ZERO,
             region,
         }
@@ -98,8 +90,9 @@ impl<I> Filter<I> {
         primitives: impl IntoIterator<Item = FilterEffect<I>>,
         bounds: Rect,
     ) -> Self {
-        let primitives: SmallVec<[FilterEffect<I>; 1]> = primitives.into_iter().collect();
-        let mut graph = Self::new(Self::region_for_bounds(bounds, primitives.iter()));
+        let mut graph = Self::new(bounds);
+        let primitives = primitives.into_iter();
+        graph.primitives.reserve(primitives.size_hint().0);
         let mut last_id = None;
         for primitive in primitives {
             let inputs = FilterInputs {
@@ -107,6 +100,13 @@ impl<I> Filter<I> {
                 secondary: None,
             };
             last_id = Some(graph.add_with_color_space(primitive, inputs, FilterColorSpace::Srgb));
+        }
+        // CSS stages share the full region. Derive it from the stored nodes so
+        // a chain does not need a second buffer of effects.
+        graph.region = Self::region_for_bounds(bounds, graph.primitives.iter().map(|n| &n.effect));
+        for node in &mut graph.primitives {
+            node.region = graph.region;
+            node.subregion = graph.region;
         }
         graph
     }
@@ -269,6 +269,7 @@ impl<I> Filter<I> {
                     })
                 })
                 .collect::<Result<_, E>>()?,
+            backdrop_ancestors: self.backdrop_ancestors,
             output: self.output,
             expansion_rect: self.expansion_rect,
             region: self.region,

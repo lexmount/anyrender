@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use anyrender::{AntiAliasing, Glyph, GlyphPixelSnap, ImageRenderer, PaintScene};
-use anyrender_vello_cpu::VelloCpuImageRenderer;
+use anyrender_vello_cpu::{GlyphInkBounds, GlyphMeasurer, VelloCpuImageRenderer};
 use kurbo::Affine;
 use peniko::{Blob, Color, Fill, FontData};
 
@@ -62,4 +62,32 @@ fn baselines_move_continuously_without_pixel_snap() {
         let moved = center(dy, GlyphPixelSnap::None) - unsnapped;
         assert!((moved - dy).abs() < 0.05, "moved {moved} for {dy}");
     }
+}
+
+#[test]
+fn measurement_respects_baseline_snap_without_hinting() {
+    static ROBOTO: &[u8] = include_bytes!("../../../assets/fonts/roboto/Roboto.ttf");
+    let font = FontData::new(Blob::new(Arc::new(ROBOTO)), 0);
+    let mut measurer = GlyphMeasurer::default();
+    let mut top = |y, snap| {
+        let glyph = Glyph { id: 40, x: 0., y };
+        let ink = measurer.measure(
+            &font,
+            24.,
+            snap,
+            &[],
+            Default::default(),
+            None,
+            Affine::IDENTITY,
+            None,
+            std::iter::once(glyph),
+        );
+        let GlyphInkBounds::Bounds { bounds, .. } = ink[0] else {
+            panic!("expected visible ink")
+        };
+        bounds.y0
+    };
+    let baseline = top(40., GlyphPixelSnap::None);
+    assert_eq!(top(39.75, GlyphPixelSnap::Baseline), baseline);
+    assert_eq!(top(39.75, GlyphPixelSnap::None), baseline - 0.25);
 }

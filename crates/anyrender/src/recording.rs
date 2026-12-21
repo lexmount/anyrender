@@ -5,7 +5,7 @@ use crate::{
     AntiAliasing, BoxShadowKind, Filter, Glyph, GlyphPixelSnap, MaskMode, NonUniformRoundedRect,
     NormalizedCoord, Paint, PaintRef, PaintScene, RenderContext,
 };
-use kurbo::{Affine, BezPath, Shape, Stroke, Vec2};
+use kurbo::{Affine, BezPath, Rect, Shape, Stroke, Vec2};
 use peniko::{BlendMode, Color, Fill, FontData, Style, StyleRef};
 
 #[cfg(feature = "serde")]
@@ -77,6 +77,15 @@ pub struct LayerCommand<Image = FilterImage> {
     pub backdrop_filter: Option<Arc<Filter<Image>>>,
 }
 
+/// Keep rectangular clips distinct because a backend may isolate paths in a
+/// compositing layer. Existing archives store paths as SVG strings.
+#[derive(Clone, Debug, PartialEq)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize), serde(untagged))]
+pub enum ClipShape {
+    Rect(Rect),
+    Path(#[cfg_attr(feature = "serde", serde(with = "svg_path"))] BezPath),
+}
+
 /// Pushes a new clip layer clipped by the specified shape.
 /// Every drawing command after this call will be clipped by the shape until the layer is popped.
 /// However, the transforms are not saved or modified by the layer stack.
@@ -86,8 +95,7 @@ pub struct ClipCommand {
     #[cfg_attr(feature = "serde", serde(default))]
     pub fill: Fill,
     pub transform: Affine,
-    #[cfg_attr(feature = "serde", serde(with = "svg_path"))]
-    pub clip: BezPath, // TODO: more shape options
+    pub clip: ClipShape,
 }
 
 /// Pushes a new mask layer clipped by the specified shape.
@@ -240,9 +248,14 @@ impl Scene {
                     cmd.filter.clone(),
                     cmd.backdrop_filter.clone(),
                 ),
-                RenderCommand::PushClipLayer(cmd) => {
-                    painter.push_clip_layer(cmd.fill, transform * cmd.transform, &cmd.clip)
-                }
+                RenderCommand::PushClipLayer(cmd) => match &cmd.clip {
+                    ClipShape::Rect(rect) => {
+                        painter.push_clip_layer(cmd.fill, transform * cmd.transform, rect)
+                    }
+                    ClipShape::Path(path) => {
+                        painter.push_clip_layer(cmd.fill, transform * cmd.transform, path)
+                    }
+                },
                 RenderCommand::PushMaskLayer(cmd) => painter.push_mask_layer(
                     cmd.fill,
                     cmd.mode,
@@ -325,7 +338,10 @@ impl PaintScene for Scene {
     }
 
     fn push_clip_layer(&mut self, fill: Fill, transform: Affine, clip: &impl Shape) {
-        let clip = clip.into_path(self.tolerance);
+        let clip = match clip.as_rect() {
+            Some(rect) => ClipShape::Rect(rect),
+            None => ClipShape::Path(clip.into_path(self.tolerance)),
+        };
         let layer = ClipCommand {
             fill,
             transform,

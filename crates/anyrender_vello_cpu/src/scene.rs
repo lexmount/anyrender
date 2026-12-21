@@ -6,10 +6,15 @@ use anyrender::{
     RenderContext,
 };
 use glifo::FontEmbolden;
-use kurbo::{Affine, Diagonal2, Rect, Shape, Stroke};
+use kurbo::{Affine, Diagonal2, Shape, Stroke};
 use peniko::{BlendMode, Color, Compose, Fill, FontData, ImageBrush, Mix, StyleRef};
 use vello_common::paint::ImageSource;
-use vello_cpu::{PaintType, Pixmap};
+use vello_common::{
+    blurred_rounded_rect::BlurredRoundedRect,
+    draw::{BlurredRoundedRectDraw, Clip, DrawShape, FillDraw, Layer, StrokeDraw},
+    paint::{Brush as PaintType, PaintRef as VelloPaintRef},
+};
+use vello_cpu::Pixmap;
 
 use crate::image_cache::{ImageCache, ImageCacheConfig};
 
@@ -22,7 +27,10 @@ fn multiply_paint_alpha(paint: PaintType, alpha: f32) -> PaintType {
     match paint {
         PaintType::Solid(color) => PaintType::Solid(color.multiply_alpha(alpha)),
         PaintType::Gradient(gradient) => PaintType::Gradient(gradient.multiply_alpha(alpha)),
-        PaintType::Image(image) => PaintType::Image(image.multiply_alpha(alpha)),
+        PaintType::Image(mut image) => {
+            image.image = image.image.multiply_alpha(alpha);
+            PaintType::Image(image)
+        }
     }
 }
 
@@ -200,16 +208,18 @@ impl VelloCpuScenePainter {
     }
 
     fn push_clip(&mut self, fill: Fill, transform: Affine, clip: &impl Shape) -> ClipKind {
-        self.render_ctx.set_transform(transform);
-        self.render_ctx.set_fill_rule(fill);
         if let Some(rect) = clip.as_rect() {
-            self.render_ctx.push_clip_rect(&rect);
+            self.render_ctx
+                .push_clip(Clip::new(rect).with_fill_rule(fill), transform);
             ClipKind::Rect
         } else {
             // An isolated layer (rather than `push_clip_path`) so that overlapping draws are
             // anti-aliased against the clip edge once, instead of once per draw.
-            self.render_ctx
-                .push_clip_layer(&clip.into_path(DEFAULT_TOLERANCE));
+            let clip = clip.into_path(DEFAULT_TOLERANCE);
+            self.render_ctx.push_layer(
+                Layer::default().with_clip(Clip::new(&clip).with_fill_rule(fill)),
+                transform,
+            );
             ClipKind::Path
         }
     }
@@ -248,19 +258,25 @@ impl VelloCpuScenePainter {
         let paint = match paint {
             Paint::Solid(alpha_color) => PaintType::Solid(alpha_color),
             Paint::Gradient(gradient) => PaintType::Gradient(gradient.clone()),
-            Paint::Image(image) => PaintType::Image(ImageBrush {
-                image: self.image_cache.get_or_register(image.image),
-                sampler: image.sampler,
-            }),
+            Paint::Image(image) => PaintType::Image(
+                ImageBrush {
+                    image: self.image_cache.get_or_register(image.image),
+                    sampler: image.sampler,
+                }
+                .into(),
+            ),
             Paint::Pattern(pattern) => {
                 match self.pattern_pixmap(pattern, transform * brush_transform) {
                     Some((pixmap, pixel_transform)) => {
-                        let paint = PaintType::Image(ImageBrush {
-                            image: ImageSource::Pixmap(pixmap),
-                            sampler: peniko::ImageSampler::new()
-                                .with_extend(peniko::Extend::Repeat)
-                                .with_quality(peniko::ImageQuality::Medium),
-                        });
+                        let paint = PaintType::Image(
+                            ImageBrush {
+                                image: ImageSource::Pixmap(pixmap),
+                                sampler: peniko::ImageSampler::new()
+                                    .with_extend(peniko::Extend::Repeat)
+                                    .with_quality(peniko::ImageQuality::Medium),
+                            }
+                            .into(),
+                        );
                         return (paint, brush_transform * pixel_transform);
                     }
                     None => PaintType::Solid(peniko::color::palette::css::TRANSPARENT),
@@ -271,18 +287,6 @@ impl VelloCpuScenePainter {
             Paint::Custom(_) => PaintType::Solid(peniko::color::palette::css::TRANSPARENT),
         };
         (paint, brush_transform)
-    }
-
-    /// Sets the paint and paint transform for a draw with `transform`.
-    fn set_paint(
-        &mut self,
-        paint: PaintRef<'_>,
-        transform: Affine,
-        brush_transform: Option<Affine>,
-    ) {
-        let (paint, paint_transform) = self.convert_paint(paint, transform, brush_transform);
-        self.render_ctx.set_paint(paint);
-        self.render_ctx.set_paint_transform(paint_transform);
     }
 
     /// Rasterizes one tile of `pattern` at the resolution it is drawn at with `transform` (the
@@ -333,11 +337,25 @@ impl VelloCpuScenePainter {
         self.pattern_cache.clear();
     }
 
+    /// Peak scratch space required to replay the recorded CPU filters.
+    pub fn filter_memory_bytes(&self) -> usize {
+        self.render_ctx.filter_memory_bytes()
+    }
+
     pub fn finish(mut self) -> Pixmap {
         let mut pixmap = Pixmap::new(self.render_ctx.width(), self.render_ctx.height());
         self.render_ctx.flush();
         self.render_ctx.render(pixmap.as_mut(), &mut self.resources);
         pixmap
+    }
+}
+
+fn draw_shape<'a>(shape: &impl Shape, path: &'a mut kurbo::BezPath) -> DrawShape<'a> {
+    if let Some(rect) = shape.as_rect() {
+        DrawShape::Rect(rect)
+    } else {
+        *path = shape.to_path(DEFAULT_TOLERANCE);
+        DrawShape::Path(path)
     }
 }
 
@@ -356,48 +374,64 @@ impl PaintScene for VelloCpuScenePainter {
         transform: Affine,
         clip: &impl Shape,
         filter: Option<Arc<Filter>>,
-        _backdrop_filter: Option<Arc<Filter>>,
+        backdrop_filter: Option<Arc<Filter>>,
     ) {
         #[cfg(feature = "filters")]
-        let (filter, region) = match filter
-            .as_deref()
-            .and_then(crate::filters::convert_filter)
-            .filter(|_| cfg!(not(feature = "multithreading")))
-        {
-            Some(converted) => (
-                Some(converted),
-                filter.and_then(|f| Some(f.nodes().first()?.region)),
-            ),
+        let (filter, region) = match filter.as_deref().and_then(|graph| {
+            crate::filters::convert_filter(graph).map(|filter| (filter, graph.nodes()[0].region))
+        }) {
+            Some((filter, region)) => {
+                // A CSS filter region often covers the entire sampling footprint.
+                // Re-clipping it would apply edge coverage more than once.
+                let bounds = clip.bounding_box();
+                let e = filter.source_expansion(&Affine::IDENTITY);
+                let input = kurbo::Rect::new(
+                    bounds.x0 + e.x0,
+                    bounds.y0 + e.y0,
+                    bounds.x1 + e.x1,
+                    bounds.y1 + e.y1,
+                );
+                (
+                    Some(filter),
+                    (!region.contains_rect(input.union(bounds))).then_some(region),
+                )
+            }
             None => (None, None),
         };
-
         #[cfg(not(feature = "filters"))]
-        let (filter, region): (_, Option<Rect>) = {
-            let _ = filter;
+        let (filter, region): (_, Option<kurbo::Rect>) = {
+            let _ = (filter, backdrop_filter);
             (None, None)
         };
 
-        self.render_ctx.set_transform(transform);
-        let region = region.map(|region| region.to_path(DEFAULT_TOLERANCE));
-        if let Some(region) = &region {
-            self.render_ctx.set_fill_rule(Fill::NonZero);
-            self.render_ctx.push_clip_path(region);
+        if let Some(region) = region {
+            self.render_ctx.push_clip(region, transform);
         }
-        self.render_ctx.set_fill_rule(fill);
-        self.render_ctx.push_layer(
-            Some(&clip.into_path(DEFAULT_TOLERANCE)),
-            Some(blend.into()),
-            Some(alpha),
-            None,
-            filter,
-        );
-        match &region {
-            Some(region) => {
-                self.render_ctx.set_fill_rule(Fill::NonZero);
-                self.render_ctx.push_clip_path(region);
-                self.layer_stack.push(LayerKind::FilterRegionLayer);
-            }
-            None => self.layer_stack.push(LayerKind::Layer),
+        let mut path = kurbo::BezPath::new();
+        let mut layer = Layer::default()
+            .with_clip(Clip::new(draw_shape(clip, &mut path)).with_fill_rule(fill))
+            .with_blend_mode(blend.into())
+            .with_opacity(alpha);
+        layer.filter = filter;
+        self.render_ctx.push_layer(layer, transform);
+        if let Some(region) = region {
+            self.render_ctx.push_clip(region, transform);
+            self.layer_stack.push(LayerKind::FilterRegionLayer);
+        } else {
+            self.layer_stack.push(LayerKind::Layer);
+        }
+
+        #[cfg(feature = "filters")]
+        if let Some(graph) = backdrop_filter
+            && let Some(filter) = crate::filters::convert_filter(&graph)
+        {
+            // The layer we just entered is not part of its own backdrop.
+            self.render_ctx.fill_backdrop(
+                clip.bounding_box(),
+                transform,
+                graph.backdrop_ancestors.saturating_add(1),
+                filter,
+            );
         }
     }
 
@@ -412,11 +446,8 @@ impl PaintScene for VelloCpuScenePainter {
         // outside of the clip is masked out, with the mask content clipped inside it.
         // Luminance masks aren't supported yet, so they are treated as alpha masks
         self.render_ctx.push_layer(
-            None,
-            Some(BlendMode::new(Mix::Normal, Compose::DestIn)),
-            None,
-            None,
-            None,
+            Layer::default().with_blend_mode(BlendMode::new(Mix::Normal, Compose::DestIn)),
+            transform,
         );
         let clip = self.push_clip(fill, transform, clip);
         self.layer_stack.push(LayerKind::Mask(clip));
@@ -442,14 +473,13 @@ impl PaintScene for VelloCpuScenePainter {
         shape: &impl Shape,
         anti_aliasing: AntiAliasing,
     ) {
-        self.render_ctx
-            .set_aliasing_threshold(aliasing_threshold(anti_aliasing));
-        self.render_ctx.set_transform(transform);
-        self.render_ctx.set_stroke(style.clone());
-        self.set_paint(paint.into(), transform, brush_transform);
-        self.render_ctx
-            .stroke_path(&shape.into_path(DEFAULT_TOLERANCE));
-        self.render_ctx.set_aliasing_threshold(None);
+        let (paint, paint_transform) = self.convert_paint(paint.into(), transform, brush_transform);
+        let paint = VelloPaintRef::from(&paint).with_transform(paint_transform);
+        let mut path = kurbo::BezPath::new();
+        let shape = draw_shape(shape, &mut path);
+        let mut draw = StrokeDraw::new(shape, style, paint).with_transform(transform);
+        draw.aliasing_threshold = aliasing_threshold(anti_aliasing);
+        self.render_ctx.stroke(draw);
     }
 
     fn fill<'a>(
@@ -461,18 +491,15 @@ impl PaintScene for VelloCpuScenePainter {
         shape: &impl Shape,
         anti_aliasing: AntiAliasing,
     ) {
-        self.render_ctx
-            .set_aliasing_threshold(aliasing_threshold(anti_aliasing));
-        self.render_ctx.set_transform(transform);
-        self.render_ctx.set_fill_rule(style);
-        self.set_paint(paint.into(), transform, brush_transform);
-        if let Some(rect) = shape.as_rect() {
-            self.render_ctx.fill_rect(&rect);
-        } else {
-            self.render_ctx
-                .fill_path(&shape.into_path(DEFAULT_TOLERANCE));
-        }
-        self.render_ctx.set_aliasing_threshold(None);
+        let (paint, paint_transform) = self.convert_paint(paint.into(), transform, brush_transform);
+        let paint = VelloPaintRef::from(&paint).with_transform(paint_transform);
+        let mut path = kurbo::BezPath::new();
+        let shape = draw_shape(shape, &mut path);
+        let mut draw = FillDraw::new(shape, paint)
+            .with_transform(transform)
+            .with_fill_rule(style);
+        draw.aliasing_threshold = aliasing_threshold(anti_aliasing);
+        self.render_ctx.fill(draw);
     }
 
     fn draw_glyphs<'a, 's: 'a>(
@@ -494,13 +521,9 @@ impl PaintScene for VelloCpuScenePainter {
             return;
         }
         let brush_alpha = brush_alpha.min(1.0);
-        self.render_ctx
-            .set_aliasing_threshold(aliasing_threshold(anti_aliasing));
-        self.render_ctx.set_transform(transform);
         let (paint, paint_transform) = self.convert_paint(paint.into(), transform, None);
-        self.render_ctx
-            .set_paint(multiply_paint_alpha(paint, brush_alpha));
-        self.render_ctx.set_paint_transform(paint_transform);
+        let paint = multiply_paint_alpha(paint, brush_alpha);
+        let paint = VelloPaintRef::from(&paint).with_transform(paint_transform);
 
         // glifo snaps atlas-cached and hinted glyphs to whole pixels vertically.
         let glyph_caching = anti_aliasing.is_enabled()
@@ -509,44 +532,26 @@ impl PaintScene for VelloCpuScenePainter {
             && supports_glyph_caching(transform, glyph_transform);
         let hint = pixel_snap.hints();
         let snap = GlyphOriginSnap::new(transform, font_size, embolden, pixel_snap);
-        let style: StyleRef<'a> = style.into();
-        match style {
-            StyleRef::Fill(fill) => {
-                self.render_ctx.set_fill_rule(fill);
-                let _ = self
-                    .render_ctx
-                    .glyph_run(&mut self.resources, font)
-                    .atlas_cache(glyph_caching)
-                    .font_size(font_size)
-                    .hint(hint)
-                    .normalized_coords(normalized_coords)
-                    .font_embolden(FontEmbolden::new(Diagonal2::new(embolden.x, embolden.y)))
-                    .glyph_transform(glyph_transform.unwrap_or_default())
-                    .fill_glyphs(glyphs.map(|g| vello_cpu::Glyph {
-                        id: g.id,
-                        x: snap.map_or(g.x, |snap| snap.x(g.x)),
-                        y: snap.map_or(g.y, |snap| snap.y(g.y)),
-                    }));
-            }
-            StyleRef::Stroke(stroke) => {
-                self.render_ctx.set_stroke(stroke.clone());
-                let _ = self
-                    .render_ctx
-                    .glyph_run(&mut self.resources, font)
-                    .atlas_cache(glyph_caching)
-                    .font_size(font_size)
-                    .hint(hint)
-                    .normalized_coords(normalized_coords)
-                    .glyph_transform(glyph_transform.unwrap_or_default())
-                    .stroke_glyphs(glyphs.map(|g| vello_cpu::Glyph {
-                        id: g.id,
-                        x: snap.map_or(g.x, |snap| snap.x(g.x)),
-                        y: snap.map_or(g.y, |snap| snap.y(g.y)),
-                    }));
-            }
-        }
-        self.render_ctx.set_aliasing_threshold(None);
+        let run = self
+            .render_ctx
+            .glyph_run(&mut self.resources, font, paint, transform, None)
+            .atlas_cache(glyph_caching)
+            .font_size(font_size)
+            .hint(hint)
+            .normalized_coords(normalized_coords)
+            .font_embolden(FontEmbolden::new(Diagonal2::new(embolden.x, embolden.y)))
+            .glyph_transform(glyph_transform.unwrap_or_default());
+        let glyphs = glyphs.map(|g| vello_cpu::Glyph {
+            id: g.id,
+            x: snap.map_or(g.x, |snap| snap.x(g.x)),
+            y: snap.map_or(g.y, |snap| snap.y(g.y)),
+        });
+        let _ = match style.into() {
+            StyleRef::Fill(_) => run.fill_glyphs(glyphs),
+            StyleRef::Stroke(stroke) => run.stroke_glyphs(stroke, glyphs),
+        };
     }
+
     fn draw_box_shadow(
         &mut self,
         transform: Affine,
@@ -558,29 +563,30 @@ impl PaintScene for VelloCpuScenePainter {
         kind: anyrender::BoxShadowKind,
     ) {
         let geometry = anyrender::BoxShadowGeometry::new(box_shape, offset, spread, std_dev, kind);
-        self.render_ctx.set_transform(transform);
-        self.render_ctx.set_paint(PaintType::Solid(color));
-        self.render_ctx.reset_paint_transform();
-        self.render_ctx.set_fill_rule(Fill::NonZero);
         if geometry.std_dev == 0.0 {
             // A single fill, so a non-isolated clip anti-aliases the clip edge only once.
             let clip = geometry.needs_clip();
             if clip {
-                self.render_ctx.push_clip_path(&geometry.area);
+                self.render_ctx.push_clip(&geometry.area, transform);
             }
-            self.render_ctx.fill_path(&geometry.unblurred_path());
+            self.render_ctx
+                .fill(FillDraw::new(&geometry.unblurred_path(), color).with_transform(transform));
             if clip {
                 self.render_ctx.pop_clip();
             }
             return;
         }
         // TODO: draw shadows with matching individual radii instead of averaging them
-        self.render_ctx.fill_blurred_rounded_rect_in(
-            &geometry.area,
-            &geometry.shadow.rect,
-            geometry.shadow.average_radius() as f32,
-            geometry.std_dev as f32,
-            geometry.is_inset(),
+        self.render_ctx.fill_blurred_rounded_rect(
+            BlurredRoundedRectDraw::new(BlurredRoundedRect {
+                rect: geometry.shadow.rect,
+                radius: geometry.shadow.average_radius() as f32,
+                std_dev: geometry.std_dev as f32,
+                color,
+            })
+            .with_path(&geometry.area)
+            .with_inverted(geometry.is_inset())
+            .with_transform(transform),
         );
     }
 }
@@ -977,7 +983,12 @@ mod box_shadow_tests {
             let center = (50 * 100 + 50) * 4;
             assert_eq!(&buffer[center..center + 4], &[255, 255, 255, 255]);
             let edge = (50 * 100 + 21) * 4;
-            assert!(buffer[edge + 1] < 8 && buffer[edge + 2] < 8 && buffer[edge + 3] == 255);
+            // The pixel center is 1.9 sigma inside the shadow. A Gaussian
+            // leaves about 7/255 white here. Allow for Vello's SDF approximation.
+            assert_eq!(buffer[edge], 255);
+            assert!(buffer[edge + 1].abs_diff(7) <= 4);
+            assert_eq!(buffer[edge + 1], buffer[edge + 2]);
+            assert_eq!(buffer[edge + 3], 255);
         }
     }
 

@@ -31,6 +31,7 @@ fn render_filter(filter: Filter) -> Vec<u8> {
                 Color::from_rgb8(255, 0, 0),
                 None,
                 &rect,
+                anyrender::AntiAliasing::Enabled,
             );
             scene.pop_layer();
         },

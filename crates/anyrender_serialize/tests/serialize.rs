@@ -10,7 +10,7 @@ use anyrender::{AntiAliasing, Filter, Glyph, GlyphPixelSnap, Paint, PaintScene};
 use anyrender_serialize::{
     ArchiveError, ResourceManifest, SceneArchive, SerializableRenderCommand, SerializeConfig,
 };
-use kurbo::{Affine, Rect, RoundedRect, Stroke, Vec2};
+use kurbo::{Affine, Rect, RoundedRect, Shape, Stroke, Vec2};
 use peniko::{
     Blob, Color, Compose, Fill, FontData, ImageAlphaType, ImageBrush, ImageData, ImageFormat, Mix,
 };
@@ -35,7 +35,7 @@ fn legacy_clips_default_to_nonzero() {
         None,
         None,
     );
-    scene.push_clip_layer(Fill::NonZero, Affine::IDENTITY, &clip);
+    scene.push_clip_layer(Fill::NonZero, Affine::IDENTITY, &clip.to_path(0.1));
     let archive = SceneArchive::from_scene(&scene, &default_config()).unwrap();
     for command in &archive.commands {
         let mut value = serde_json::to_value(command).unwrap();
@@ -47,10 +47,23 @@ fn legacy_clips_default_to_nonzero() {
             .unwrap()
             .as_object_mut()
             .unwrap();
+        assert!(fields["clip"].is_string());
         assert!(fields.remove("fill").is_some());
         let restored: SerializableRenderCommand = serde_json::from_value(value).unwrap();
         assert_eq!(&restored, command);
     }
+}
+
+#[test]
+fn clip_archive_distinguishes_rectangles_from_equivalent_paths() {
+    let rect = Rect::new(0.25, 0.5, 96., 80.);
+    let mut scene = Scene::new();
+    scene.push_clip_layer(Fill::NonZero, Affine::IDENTITY, &rect);
+    scene.push_clip_layer(Fill::NonZero, Affine::IDENTITY, &rect.to_path(0.1));
+    scene.pop_layer();
+    scene.pop_layer();
+    assert_ne!(scene.commands[0], scene.commands[1]);
+    assert_scene_roundtrip(&scene);
 }
 
 #[test]

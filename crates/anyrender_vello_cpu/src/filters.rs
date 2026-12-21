@@ -1,24 +1,53 @@
 use anyrender::{
     Filter,
-    filters::{EdgeMode, FilterEffect},
+    filters::{EdgeMode, FilterColorSpace, FilterEffect, FilterId, FilterInput},
 };
 use vello_common::filter_effects::FilterPrimitive;
 
-pub(crate) fn convert_filter(filter: &Filter) -> Option<vello_common::filter_effects::Filter> {
+// Only accept a single linear sRGB chain with a shared filter region. Keep
+// feature detection and replay on the same path without allocating during probes.
+fn stages(filter: &Filter) -> Option<impl Iterator<Item = Option<FilterPrimitive>> + '_> {
     let nodes = filter.nodes();
-    if nodes.is_empty() {
+    if cfg!(feature = "multithreading") || usize::from(filter.output().0) + 1 != nodes.len() {
         return None;
     }
-
-    // Vello CPU only supports single-node filters at the moment
-    let node = &filter.nodes()[0];
-    let primitive = convert_filter_effect(&node.effect)?;
-    Some(vello_common::filter_effects::Filter::from_primitive(
-        primitive,
-    ))
+    let region = nodes.first()?.region;
+    Some(nodes.iter().enumerate().map(move |(i, node)| {
+        let expected = i
+            .checked_sub(1)
+            .map(|id| FilterInput::Result(FilterId(id as u16)));
+        if node.inputs.primary != expected
+            || node.inputs.secondary.is_some()
+            || (node.color_space != FilterColorSpace::Srgb
+                && !matches!(
+                    node.effect,
+                    FilterEffect::Flood(_) | FilterEffect::Offset(_)
+                ))
+            || node.region != region
+            || node.subregion != region
+        {
+            return None;
+        }
+        convert_filter_effect(&node.effect).filter(vello_cpu::supports_filter_primitive)
+    }))
 }
 
-pub(crate) fn convert_filter_effect(effect: &FilterEffect) -> Option<FilterPrimitive> {
+pub(crate) fn supports(filter: &Filter) -> bool {
+    stages(filter).is_some_and(|mut stages| stages.all(|stage| stage.is_some()))
+}
+
+pub(crate) fn convert_filter(filter: &Filter) -> Option<vello_common::filter_effects::Filter> {
+    use vello_common::filter_effects::{Filter, FilterGraph};
+    let mut graph = FilterGraph::new();
+    for stage in stages(filter)? {
+        graph.add(stage?, None);
+    }
+    Some(Filter {
+        graph: std::sync::Arc::new(graph),
+    })
+}
+
+fn convert_filter_effect(effect: &FilterEffect) -> Option<FilterPrimitive> {
     Some(match effect {
         FilterEffect::Flood(color) => FilterPrimitive::Flood { color: *color },
         FilterEffect::GaussianBlur(blur) => FilterPrimitive::GaussianBlur {
@@ -41,7 +70,7 @@ pub(crate) fn convert_filter_effect(effect: &FilterEffect) -> Option<FilterPrimi
             dx: offset.x as f32,
             dy: offset.y as f32,
         },
-        FilterEffect::ColorMatrix(_matrix) => return None,
+        FilterEffect::ColorMatrix(matrix) => FilterPrimitive::ColorMatrix { matrix: matrix.0 },
         FilterEffect::ComponentTransfer(_component_transfer_filter) => return None,
         FilterEffect::Blend(_mode) => return None,
         FilterEffect::Composite(_composite_operator) => return None,
